@@ -14,11 +14,8 @@ import (
 // lmio07426558 on X: GPT-6.3 Astra's Persistent, which Codex offers, wasn't
 // in magpie, and then (after v0.1.6375) wasn't at a relay's Astra either.
 // Codex's catalog lists it on gpt-6.3-astra alone, and Codex offers it on
-// every provider it asks on Responses but Bedrock and Vertex; magpie offers
-// it the same: at OpenAI's own API and a relay or custom URL asking it on
-// Responses (a ChatGPT account's list says it already), and nowhere else:
-// not GPT-6.2 Astra, a Sol or Terra, a relay asking it on Chat or
-// Anthropic's Messages only, Copilot, Bedrock or Vertex.
+// every provider it asks on Responses but Bedrock and Vertex. Cover key
+// providers and account lists here and Copilot's Responses route below.
 func TestPersistentOnAstraOnly(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -94,6 +91,45 @@ func TestPersistentOnAstraOnly(t *testing.T) {
 	own := append(slices.Clone(withUltra), "persistent")
 	if e := entryFor(codex, catalog.Model{ID: "gpt-6.3-astra", Efforts: own}, s); !slices.Equal(e.Efforts, own) {
 		t.Fatalf("codex/gpt-6.3-astra: %v", e.Efforts)
+	}
+}
+
+// Copilot lists the fixed levels. Its Responses API also accepts Codex's
+// "disabled" on gpt-6.3-astra (hooyao/copilot-bridge#104).
+func TestCopilotAstraPersistent(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	const id = "gpt-6.3-astra"
+	levels := []string{"low", "medium", "high", "xhigh", "max"}
+	var ms []catalog.Model
+	for _, name := range []string{id, "gpt-6.2-astra", "gpt-6.4-astra", "gpt-6.3-sol"} {
+		ms = append(ms, catalog.Model{ID: name, APIs: []string{"responses"}, Efforts: levels})
+	}
+	if err := catalog.SaveLive("copilot", copilotBase, ms); err != nil {
+		t.Fatal(err)
+	}
+	p := copilotProvider(copilotApp{}, "")
+	if got := p.ListedEfforts(ms[0]); !slices.Equal(got, append(slices.Clone(levels), "persistent")) {
+		t.Errorf("Copilot editor levels: %v", got)
+	}
+	if !p.HasPersistent(id) {
+		t.Errorf("Copilot gateway levels: %v", p.Efforts(id))
+	}
+	for _, m := range ms[1:] {
+		if p.HasPersistent(m.ID) {
+			t.Errorf("unexpected Persistent on %s", m.ID)
+		}
+	}
+	if p.WithModelAPIs(map[string]Protocol{id: Chat}).HasPersistent(id) {
+		t.Error("Copilot Astra on Chat gained Persistent")
+	}
+	s := settings.Load()
+	s.ModelEffortOverrides = map[string][]string{"copilot/" + id: levels}
+	if err := settings.Save(s); err != nil {
+		t.Fatal(err)
+	}
+	if p.HasPersistent(id) || slices.Contains(entryFor(p, ms[0], s).Efforts, PersistentEffort) {
+		t.Error("Persistent overrode the user's fixed levels")
 	}
 }
 

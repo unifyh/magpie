@@ -136,6 +136,52 @@ func TestPersistentReachesTheResponsesAPI(t *testing.T) {
 	}
 }
 
+// Exercise the direct Copilot picker and the request Codex sends after
+// picking Persistent, including a catalog that advertises only fixed levels.
+func TestCopilotAstraPersistentResponses(t *testing.T) {
+	var sent []string
+	const id = "gpt-6.3-astra"
+	copilotTurnFake(t, map[string]string{id: `["/responses"]`}, func(_ string, b []byte) (int, string) {
+		if gjson.GetBytes(b, "input").String() == "refuse" && gjson.GetBytes(b, "reasoning.effort").String() == "disabled" {
+			return 400, `{"error":{"param":"reasoning.effort","message":"Unsupported value: 'disabled' is not supported. Supported values are: low, medium, high, xhigh, max."}}`
+		}
+		return 0, ""
+	}, nil, "", 0, &sent)
+	if err := catalog.SaveLive("copilot", "https://api.githubcopilot.com", []catalog.Model{{
+		ID: id, APIs: []string{"responses"}, Efforts: []string{"low", "medium", "high", "xhigh", "max"},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	s := New()
+	rec := httptest.NewRecorder()
+	s.Handler().ServeHTTP(rec, httptest.NewRequest("GET", CodexCatalogPath, nil))
+	m := gjson.GetBytes(rec.Body.Bytes(), `models.#(slug=="copilot/gpt-6.3-astra")`)
+	if rec.Code != 200 || !m.Exists() {
+		t.Fatalf("Copilot Astra missing from Codex's catalog (HTTP %d)", rec.Code)
+	}
+	if !m.Get(`supported_reasoning_levels.#(effort=="persistent")`).Exists() ||
+		!m.Get(`experimental_supported_tools.#(=="clock")`).Exists() ||
+		!m.Get("model_messages.persistent_turn_budget").IsObject() {
+		t.Errorf("missing Persistent, clock or turn budget: %s", m.Get("supported_reasoning_levels"))
+	}
+	for i, effort := range []string{"disabled", "xhigh"} {
+		body := `{"model":"copilot/gpt-6.3-astra","stream":true,"store":false,"input":"hi","reasoning":{"effort":"` + effort + `"}}`
+		code, reply := postTo(t, s, "/v1/responses", body)
+		if code != 200 || !strings.Contains(reply, "DONE") || len(sent) != i+1 {
+			t.Fatalf("%s: %d %s", effort, code, reply)
+		}
+		got := strings.TrimPrefix(sent[i], id+" ")
+		if gjson.Get(got, "reasoning.effort").String() != effort {
+			t.Errorf("requested %s, Copilot received %s", effort, got)
+		}
+	}
+	// A plan that refuses the level must see the account error, without a silent downgrade.
+	code, reply := postTo(t, s, "/v1/responses", `{"model":"copilot/gpt-6.3-astra","stream":true,"input":"refuse","reasoning":{"effort":"disabled"}}`)
+	if code != 400 || !strings.Contains(reply, "disabled") || len(sent) != 2 {
+		t.Errorf("refusal: %d %s, accepted requests %d", code, reply, len(sent))
+	}
+}
+
 // What persistent is fitted to, as fitEffort and the Responses reader see it.
 func TestPersistentFits(t *testing.T) {
 	astra := []string{"low", "medium", "high", "xhigh", "max", "ultra", "persistent"}

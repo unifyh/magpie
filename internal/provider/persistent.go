@@ -47,14 +47,19 @@ func OffersPersistent(model string) bool {
 	return catalog.IsOneLike(id, persistentFamily)
 }
 
-// takesPersistent reports whether p asks model on the Responses API, where
-// Persistent can be said: a key's provider (not an account, whose list
-// says it, nor a plugin's or another magpie's, whose lists are theirs),
-// not Bedrock or Vertex, with Responses among the APIs model is asked on
-// (APIs: the one the user set, else its list's), or among the APIs p
-// speaks where no list says.
+// takesPersistent reports whether magpie can add Persistent to the model's
+// listed efforts. A key provider can use its own APIs if the model lists none.
 func (p Provider) takesPersistent(model string) bool {
-	if p.Account != nil || p.IsPlugin() || p.IsRemoteMagpie() || p.IsBedrock() || p.IsVertex() {
+	if p.IsPlugin() || p.IsRemoteMagpie() || p.IsBedrock() || p.IsVertex() {
+		return false
+	}
+	if p.Account != nil {
+		// Copilot's Responses API accepts "disabled" on this exact model
+		// even when its list gives only fixed levels (hooyao/copilot-bridge#104).
+		return p.Account.Agent == "copilot" && p.OwnModelID(model) == "gpt-6.3-astra" &&
+			slices.Contains(p.APIs(model), Responses)
+	}
+	if !OffersPersistent(model) {
 		return false
 	}
 	speaks := p.Speaks()
@@ -70,7 +75,7 @@ func (p Provider) takesPersistent(model string) bool {
 // Responses (takesPersistent): what its list says, for every reader of
 // it (Known, the agents' lists, the provider editor's levels).
 func (p Provider) withPersistent(model string, efforts []string) []string {
-	if len(efforts) == 0 || slices.Contains(efforts, PersistentEffort) || !OffersPersistent(model) || !p.takesPersistent(model) {
+	if len(efforts) == 0 || slices.Contains(efforts, PersistentEffort) || !p.takesPersistent(model) {
 		return efforts
 	}
 	return append(slices.Clone(efforts), PersistentEffort)
